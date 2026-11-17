@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, DataLoader
 
 PAD, UNK = 0, 1 #reserved ids : padding and unknown characters
 
@@ -42,3 +42,19 @@ def save_vocab(vocab, path):
 
 def load_vocab (path):
     return json.loads(Path(path).read_text())
+
+
+def make_loaders(df, text_col, split_col, max_len, batch_size=256, vocab=None):
+    """Build vocab (on train only, unless one is given) and the train/val/test DataLoaders."""
+    tr, va, te = (df[df[split_col] == s] for s in ("train", "val", "test"))
+    if vocab is None:
+        vocab = build_vocab(tr[text_col])
+
+    def make_ds(d):
+        # Nested function: sees text_col, vocab and max_len from make_loaders
+        return CharDataset(d[text_col], d["is_phishing"], vocab, max_len)
+
+    loaders = (DataLoader(make_ds(tr), batch_size=batch_size, shuffle=True),   # shuffle train only
+               DataLoader(make_ds(va), batch_size=1024),
+               DataLoader(make_ds(te), batch_size=1024))
+    return vocab, loaders
