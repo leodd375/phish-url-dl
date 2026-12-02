@@ -92,3 +92,37 @@ class CharRNN(nn.Module):
         # h: (num_directions, batch, hidden) -> concatenate forward (and backward) final states
         h = torch.cat([h[i] for i in range(h.size(0))], dim=1)
         return self.fc(self.dropout(h)).squeeze(-1)
+
+
+
+
+class CharRNNAttention(nn.Module):
+    """LSTM/GRU + additive (Bahdanau) attention over ALL hidden states, instead of the last state only.
+    The attention weights show which characters the model relies on."""
+
+    def __init__(self, vocab_size, emb_dim=32, hidden=128, cell="lstm",
+                 bidirectional=False, attn_dim=64, dropout=0.3):
+        super().__init__()
+        self.emb = nn.Embedding(vocab_size, emb_dim, padding_idx=0)
+        rnn_cls = {"lstm": nn.LSTM, "gru": nn.GRU}[cell]
+        self.rnn = rnn_cls(emb_dim, hidden, batch_first=True, bidirectional=bidirectional)
+        out_dim = hidden * (2 if bidirectional else 1)
+        # Score of each position: s_t = v^T tanh(W h_t + b)
+        self.att_W = nn.Linear(out_dim, attn_dim)
+        self.att_v = nn.Linear(attn_dim, 1, bias=False)
+        self.dropout = nn.Dropout(dropout)
+        self.fc = nn.Linear(out_dim, 1)
+
+    def forward(self, x, return_weights=False):         # x: (batch, max_len)
+        lengths = (x != 0).sum(dim=1).clamp(min=1).cpu()
+        packed = nn.utils.rnn.pack_padded_sequence(
+            self.emb(x), lengths, batch_first=True, enforce_sorted=False)
+        out, _ = self.rnn(packed)
+        # Back to a padded tensor of ALL hidden states: (batch, max_len, out_dim)
+        H, _ = nn.utils.rnn.pad_packed_sequence(out, batch_first=True, total_length=x.size(1))
+        scores = self.att_v(torch.tanh(self.att_W(H))).squeeze(-1)   # (batch, max_len)
+        scores = scores.masked_fill(x == 0, float("-inf"))           # padding -> weight 0 after softmax
+        alpha = torch.softmax(scores, dim=1)                          # weights sum to 1 per host
+        r = (alpha.unsqueeze(-1) * H).sum(dim=1)                      # weighted sum of the states
+        logit = self.fc(self.dropout(r)).squeeze(-1)
+        return (logit, alpha) if return_weights else logit
