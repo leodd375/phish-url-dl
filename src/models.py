@@ -126,3 +126,59 @@ class CharRNNAttention(nn.Module):
         r = (alpha.unsqueeze(-1) * H).sum(dim=1)                      # weighted sum of the states
         logit = self.fc(self.dropout(r)).squeeze(-1)
         return (logit, alpha) if return_weights else logit
+
+
+
+
+class EncoderBlock(nn.Module):
+    """Pre-LN Transformer encoder block: h + MHA(LN(h)), then h + FFN(LN(h))."""
+
+    def __init__(self, d, heads, ff, dropout):
+        super().__init__()
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.attn = nn.MultiheadAttention(d, heads, dropout=dropout, batch_first=True)
+        self.ff = nn.Sequential(nn.Linear(d, ff), nn.GELU(), nn.Linear(ff, d))
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, h, pad_mask):
+        a = self.ln1(h)
+        # Self-attention: queries, keys and values all come from the same sequence;
+        # key_padding_mask stops every position from attending to PAD characters
+        a, w = self.attn(a, a, a, key_padding_mask=pad_mask, need_weights=True)
+        h = h + self.drop(a)                       # residual connection
+        h = h + self.drop(self.ff(self.ln2(h)))    # position-wise feed-forward + residual
+        return h, w                                # w: (batch, len, len), averaged over heads
+
+
+class CharTransformer(nn.Module):
+    """Small Transformer encoder over characters, masked mean pooling, one logit.
+    use_pos=False removes the positional embedding (ablation: bag of characters with interactions)."""
+
+    def __init__(self, vocab_size, max_len=64, d=64, heads=4, ff=128, layers=2,
+                 dropout=0.1, use_pos=True, pos_from_end=False):
+        super().__init__()
+        self.pos_from_end = pos_from_end
+        self.emb = nn.Embedding(vocab_size, d, padding_idx=0)
+        self.pos = nn.Embedding(max_len, d) if use_pos else None   # learned positions
+        self.blocks = nn.ModuleList([EncoderBlock(d, heads, ff, dropout) for _ in range(layers)])
+        self.ln = nn.LayerNorm(d)
+        self.fc = nn.Linear(d, 1)
+
+    def forward(self, x, return_weights=False):     # x: (batch, max_len)
+        pad = x == 0                                 # True where padding
+        h = self.emb(x)
+        if self.pos is not None:
+            t = torch.arange(x.size(1), device=x.device)[None]
+            if self.pos_from_end:
+                lengths = (~pad).sum(dim=1, keepdim=True)
+                t = (lengths - 1 - t).clamp(min=0)
+            h = h + self.pos(t)
+        weights = []
+        for block in self.blocks:
+            h, w = block(h, pad)
+            weights.append(w)
+        h = self.ln(h)
+        m = (~pad).unsqueeze(-1).float()
+        r = (h * m).sum(1) / m.sum(1).clamp(min=1)   # mean over real characters
+        logit = self.fc(r).squeeze(-1)
+        return (logit, weights) if return_weights else logit
