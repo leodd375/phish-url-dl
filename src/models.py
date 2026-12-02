@@ -152,33 +152,52 @@ class EncoderBlock(nn.Module):
 
 class CharTransformer(nn.Module):
     """Small Transformer encoder over characters, masked mean pooling, one logit.
-    use_pos=False removes the positional embedding (ablation: bag of characters with interactions)."""
+    use_pos=False removes the positional embedding; pos_from_end=True counts positions
+    from the last character (the TLD always gets the same positions)."""
 
     def __init__(self, vocab_size, max_len=64, d=64, heads=4, ff=128, layers=2,
                  dropout=0.1, use_pos=True, pos_from_end=False):
         super().__init__()
         self.pos_from_end = pos_from_end
         self.emb = nn.Embedding(vocab_size, d, padding_idx=0)
-        self.pos = nn.Embedding(max_len, d) if use_pos else None   # learned positions
+        self.pos = nn.Embedding(max_len, d) if use_pos else None
         self.blocks = nn.ModuleList([EncoderBlock(d, heads, ff, dropout) for _ in range(layers)])
         self.ln = nn.LayerNorm(d)
         self.fc = nn.Linear(d, 1)
 
-    def forward(self, x, return_weights=False):     # x: (batch, max_len)
-        pad = x == 0                                 # True where padding
+    def encode(self, x):
+        """Contextual representation of every position: (batch, max_len, d), padding mask, attention weights."""
+        pad = x == 0
         h = self.emb(x)
         if self.pos is not None:
             t = torch.arange(x.size(1), device=x.device)[None]
             if self.pos_from_end:
                 lengths = (~pad).sum(dim=1, keepdim=True)
-                t = (lengths - 1 - t).clamp(min=0)
+                t = (lengths - 1 - t).clamp(min=0)                 # 0 = last real character
             h = h + self.pos(t)
         weights = []
         for block in self.blocks:
             h, w = block(h, pad)
             weights.append(w)
-        h = self.ln(h)
+        return self.ln(h), pad, weights
+
+    def forward(self, x, return_weights=False):
+        h, pad, weights = self.encode(x)
         m = (~pad).unsqueeze(-1).float()
-        r = (h * m).sum(1) / m.sum(1).clamp(min=1)   # mean over real characters
+        r = (h * m).sum(1) / m.sum(1).clamp(min=1)                # mean over real characters
         logit = self.fc(r).squeeze(-1)
         return (logit, weights) if return_weights else logit
+
+
+class CharMLM(nn.Module):
+    """Masked character model: the Transformer encoder + a linear head that predicts
+    the character at every position (used for self-supervised pre-training)."""
+
+    def __init__(self, encoder, vocab_size):
+        super().__init__()
+        self.encoder = encoder
+        self.head = nn.Linear(encoder.fc.in_features, vocab_size)
+
+    def forward(self, x):
+        h, _, _ = self.encoder.encode(x)
+        return self.head(h)                                        # (batch, max_len, vocab_size)
