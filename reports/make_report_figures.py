@@ -1,4 +1,4 @@
-"""Build the extra figures used in the DL reports (draft v1).
+"""Build the extra figures used in the DL reports.
 
 Usage (from the repository root):
     python reports/make_report_figures.py .
@@ -93,21 +93,27 @@ plt.close(fig)
 # ---------------------------------------------------------------- 3. Results overview
 res = pd.read_csv(ROOT / "reports/results.csv")
 cnn = res[res["model"].isin(["CNN (k=2-5)", "CNN (k=2-5) seed 1", "CNN (k=2-5) seed 2"])]
+R = res.drop_duplicates("model", keep="last").set_index("model")["test_ROC_AUC"]
 rows = [
     ("Baseline: char n-gram TF-IDF + LR", "main", 0.9167, None),
-    ("MLP, mean pooling", "main", res.set_index("model").loc["MLP (mean)", "test_ROC_AUC"], None),
-    ("MLP, flatten", "main", res.set_index("model").loc["MLP (flatten)", "test_ROC_AUC"], None),
+    ("MLP, mean pooling", "main", R["MLP (mean)"], None),
+    ("MLP, flatten", "main", R["MLP (flatten)"], None),
     ("CNN k=2-5, max pool (3 seeds)", "main", cnn["test_ROC_AUC"].mean(),
      (cnn["test_ROC_AUC"].min(), cnn["test_ROC_AUC"].max())),
-    ("LSTM", "main", res.set_index("model").loc["LSTM", "test_ROC_AUC"], None),
-    ("Ablation: CNN k=3 only", "abl", res.set_index("model").loc["CNN (k=3 only)", "test_ROC_AUC"], None),
-    ("Ablation: CNN mean pooling", "abl",
-     res.set_index("model").loc["CNN (k=2-5, mean pool)", "test_ROC_AUC"], None),
+    ("LSTM", "main", R["LSTM"], None),
+    ("GRU", "main", R["GRU"], None),
+    ("Bidirectional LSTM", "main", R["BiLSTM"], None),
+    ("LSTM + additive attention", "main", R["LSTM+Attention"], None),
+    ("Transformer, positions from end", "main", R["Transformer (positions from end)"], None),
+    ("Ablation: Transformer, positions from start", "abl", R["Transformer"], None),
+    ("Ablation: Transformer, no positions", "abl", R["Transformer (no positions)"], None),
+    ("Ablation: CNN k=3 only", "abl", R["CNN (k=3 only)"], None),
+    ("Ablation: CNN mean pooling", "abl", R["CNN (k=2-5, mean pool)"], None),
     ("Ablation: baseline, TLD only", "abl", 0.7720, None),
     ("Ablation: baseline, random split", "abl", 0.9206, None),
     ("Ablation: baseline, raw URL", "abl", 0.9992, None),
 ]
-fig, ax = plt.subplots(figsize=(6.4, 3.4))
+fig, ax = plt.subplots(figsize=(6.6, 4.6))
 for k, (name, kind, v, rng) in enumerate(rows):
     col, mk = (LEGIT, "o") if kind == "main" else (TEXT2, "D")
     if rng:
@@ -117,7 +123,7 @@ for k, (name, kind, v, rng) in enumerate(rows):
 ax.axvline(0.9167, color=TEXT2, linestyle="--", linewidth=1)
 ax.set_yticks(range(len(rows)), [f"{r[0]}  ({r[2]:.3f})" for r in rows])
 ax.invert_yaxis()
-ax.set_xlim(0.75, 1.02)
+ax.set_xlim(0.75, 1.03)
 ax.set_xlabel("Test ROC-AUC (domain-disjoint split unless stated)")
 ax.grid(axis="y", visible=False)
 ax.plot([], [], "o", color=LEGIT, label="Model (hostname input)")
